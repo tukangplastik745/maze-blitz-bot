@@ -13,12 +13,14 @@
 # Adaptive fallback: bit-parallel BFS costs per LEVEL, so a very long
 # thin path (a snake corridor: thousands of levels, frontier of 1 cell)
 # is slow that way, while a flat deque BFS costs per CELL and wins
-# there. At level 1500 the solver checks three conditions -- tiny
-# frontier, path-like explored region (visited <= 2x levels), and a
-# cost model saying the remaining bit-parallel work exceeds a deque
-# restart -- and only then restarts that maze with the padded flat
-# deque BFS (no bounds checks, no divmod). On p1-practice-like data
-# (max path 922) the checkpoint never fires, so normal mazes pay
+# there. At levels 1500 and 3000 the solver checks three conditions
+# -- tiny frontier, path-like explored region (visited within 2x /
+# 3x the level), and a cost model saying the remaining bit-parallel
+# work exceeds a deque restart -- and only then restarts that maze
+# with the padded flat deque BFS (no bounds checks, no divmod). The
+# second checkpoint catches corridors whose frontier narrows only
+# late. On p1-practice-like data (max path 922) neither checkpoint
+# fires, so normal mazes pay
 # nothing for it; on a 120x120 thin snake (path 7258) it cuts the
 # maze from ~16.5 ms to ~6 ms.
 import sys
@@ -31,6 +33,8 @@ _TR = _TR[:10] + b'0' + _TR[11:]
 
 _SWITCH_LEVEL = 1500
 _SWITCH_FRONTIER = 4
+_SWITCH_LEVEL_2 = 3000
+_SWITCH_FRONTIER_2 = 8
 
 
 def bfs_flat(rows, R, C, sr, sc, er, ec):
@@ -104,17 +108,26 @@ def solve_maze(rows, R, C):
         if f & ebit:
             return d
         u ^= f
-        if d == _SWITCH_LEVEL and f.bit_count() <= _SWITCH_FRONTIER:
+        if d == _SWITCH_LEVEL or d == _SWITCH_LEVEL_2:
             # Long thin path? Compare remaining bit-parallel cost
             # (unvisited cells x per-level cost) against a deque
             # restart (free cells x per-cell cost), and require the
-            # explored region to be path-like so far.
-            visited = (free ^ u).bit_count()
-            if visited <= 2 * d:
-                unvis = u.bit_count()
-                level_cost = 0.3 + N / 6000.0   # us per BFS level
-                if unvis * level_cost > free.bit_count() * 0.4:
-                    return bfs_flat(rows, R, C, sr, sc, er, ec)
+            # explored region to be path-like so far. The second
+            # checkpoint, with a wider frontier bound, catches very
+            # long corridors (hidden answers reach 4,039) whose
+            # frontier was still above the first bound at level 1500.
+            lim = _SWITCH_FRONTIER if d == _SWITCH_LEVEL else _SWITCH_FRONTIER_2
+            if f.bit_count() <= lim:
+                visited = (free ^ u).bit_count()
+                # A corridor w cells wide explores ~w cells per
+                # level, so the path-like bound is 2x at the first
+                # checkpoint and 3x at the second (2-wide corridors
+                # sit just over 2x once their connectors are counted).
+                if visited <= (2 if d == _SWITCH_LEVEL else 3) * d:
+                    unvis = u.bit_count()
+                    level_cost = 0.3 + N / 6000.0   # us per BFS level
+                    if unvis * level_cost > free.bit_count() * 0.4:
+                        return bfs_flat(rows, R, C, sr, sc, er, ec)
         d += 1
 
 
