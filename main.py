@@ -13,16 +13,20 @@
 # Adaptive fallback: bit-parallel BFS costs per LEVEL, so a very long
 # thin path (a snake corridor: thousands of levels, frontier of 1 cell)
 # is slow that way, while a flat deque BFS costs per CELL and wins
-# there. At levels 1500 and 3000 the solver checks three conditions
+# there. At levels 500 and 3000 the solver checks three conditions
 # -- tiny frontier, path-like explored region (visited within 2x /
 # 3x the level), and a cost model saying the remaining bit-parallel
 # work exceeds a deque restart -- and only then restarts that maze
 # with the padded flat deque BFS (no bounds checks, no divmod). The
 # second checkpoint catches corridors whose frontier narrows only
-# late. On p1-practice-like data (max path 922) neither checkpoint
-# fires, so normal mazes pay
-# nothing for it; on a 120x120 thin snake (path 7258) it cuts the
-# maze from ~16.5 ms to ~6 ms.
+# late. The first checkpoint sits at 500 (lowered from 1500 after
+# benchmarking: the triple condition keeps it from firing on
+# ordinary bushy mazes -- on p1-practice-like data the explored
+# region is far too wide -- while long thin paths stop paying for
+# 1,000 extra bit-parallel levels; a false trigger can only cost
+# time, never correctness, since the fallback is an exact BFS).
+# On a 120x120 thin snake (path 7258) the fallback cuts the maze
+# from ~16.5 ms to ~6 ms.
 import sys
 import os
 
@@ -31,7 +35,7 @@ _TR = bytes.maketrans(b'.SE#', b'1110')
 # newline (0x0A) must map to '0' (guard bit) -- set below.
 _TR = _TR[:10] + b'0' + _TR[11:]
 
-_SWITCH_LEVEL = 1500
+_SWITCH_LEVEL = 500
 _SWITCH_FRONTIER = 4
 _SWITCH_LEVEL_2 = 3000
 _SWITCH_FRONTIER_2 = 8
@@ -115,7 +119,7 @@ def solve_maze(rows, R, C):
             # explored region to be path-like so far. The second
             # checkpoint, with a wider frontier bound, catches very
             # long corridors (hidden answers reach 4,039) whose
-            # frontier was still above the first bound at level 1500.
+            # frontier was still above the first bound at level 500.
             lim = _SWITCH_FRONTIER if d == _SWITCH_LEVEL else _SWITCH_FRONTIER_2
             if f.bit_count() <= lim:
                 visited = (free ^ u).bit_count()
