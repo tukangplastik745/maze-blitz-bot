@@ -15,55 +15,65 @@ file it reads stdin and writes stdout (the listing's sample check).
 
 ## How the solver works
 
-- **Whole-grid bit-parallel BFS.** Each maze is a single Python bigint
-  whose bits are the free cells, laid out with stride `C+1` (one guard
-  bit per row, always a wall, so shifts never wrap across rows). One BFS
-  level is a handful of bigint shifts/ORs/ANDs — about 1–2 µs per level
-  regardless of maze size — instead of visiting every cell.
-- **Open-field shortcut.** A maze with no walls at all answers with the
-  Manhattan distance, no BFS.
-- **Adaptive deque fallback.** Bit-parallel BFS costs per *level*, so a
-  very long thin path (a snake corridor: thousands of levels, a
-  1-cell frontier) is slow that way. At level 1500, if the frontier is
-  tiny, the explored region is path-like, and a cost model says the
-  remaining bit-parallel work exceeds a deque restart, the maze is
-  re-solved with a padded flat-array deque BFS (no bounds checks, no
-  `divmod`). On practice-like data (max path 922) the checkpoint never
-  fires, so normal mazes pay nothing for it.
-- **Fast startup, stdlib only.** Imports only `sys` and `os`; no numpy
-  (its import alone costs ~100 ms against a 0.75 s cap).
+Three exact shortest-path engines behind cheap gates that only choose
+*which* exact method runs (correctness never depends on a gate). Each
+maze block is joined and parsed **once**; the gate and every engine
+share that parse, so a maze delegated to the base engine pays exactly
+the base solver's own cost.
+
+- **Junction-graph compression.** Every maximal straight corridor is
+  contracted into one weighted edge between junction cells (S/E
+  forced); Dijkstra on the contracted graph equals the grid distance.
+  Wins on long-corridor mazes (serpentines, spirals) where the answer
+  is thousands of steps but junctions are few. Gate: exact whole-grid
+  classification (nodes ≤ 4096 and 8×nodes ≤ free cells), a 32-row
+  sample pre-gate on huge grids, and a mid-size dense skip.
+- **Column-strip bit-parallel BFS.** The grid is split into vertical
+  strips of 64 columns, one bigint per strip; a BFS level touches only
+  strips holding frontier cells, so per-level cost tracks the
+  frontier's footprint. A deque fallback with a recalibrated trigger
+  (fires only when the whole remaining problem is provably small)
+  covers thin-neck mazes opening into wide chambers.
+- **Whole-grid bit-parallel BFS (base engine).** Each maze is a single
+  Python bigint whose bits are the free cells, laid out with stride
+  `C+1` (one guard bit per row, always a wall, so shifts never wrap
+  across rows). One BFS level is a handful of bigint shifts/ORs/ANDs.
+  Fully-open mazes shortcut to the Manhattan distance. An adaptive
+  deque fallback at levels 500 and 3000 (tiny frontier + path-like
+  explored region + cost model) restarts long thin paths with a padded
+  flat-array deque BFS.
+- **Fast startup, stdlib only.** Imports only `heapq`, `os`, `sys`; no
+  numpy (its import alone costs ~100 ms against a 0.75 s cap).
 
 ## Benchmarks (local VM, Python 3.12.3 — relative numbers; the grader runs Python 3.13)
 
-Solve-only time (interpreter startup excluded), vs a plain `deque` BFS reference on the same machine:
+Solve-only time (interpreter startup excluded), min-of-3, median of
+3 full passes per process, vs the previous submitted solver
+(whole-grid bit-parallel BFS + deque fallback checkpoint 500) on the
+same machine. Suites: 375 research mazes (14 categories) + a stress
+suite (thin-neck→wide-chamber, 500×500 serpentine, 1×250,000,
+250,000×1, sealed-unreachable, dense 499×501) + the 3 kit examples.
 
-| Test | Cells | This solver | Reference deque BFS | Speedup |
-|---|---|---|---|---|
-| `p1-practice` (kit, 40 mazes) | 212,393 | **8.8 ms** | 78.8 ms | 9.0× |
-| Stress: 17× 120×120 mixed | 244,800 | **4.1 ms** | 96.2 ms | 23.4× |
-| Stress: single 120×120 | 14,400 | **0.45 ms** | 5.3 ms | 11.9× |
-| Stress: 64× 2×120 | 15,360 | **0.45 ms** | 0.9 ms | 2.0× |
-| Stress: 64× 120×2 | 15,360 | **0.77 ms** | 3.5 ms | 4.6× |
-| Stress: 17× 120×120 open | 244,800 | **0.86 ms** | 94.3 ms | 110× |
-| Stress: 17× 120×120 dense walls | 244,800 | **1.15 ms** | 1.3 ms | 1.1× |
-| Thin snake 120×120 (path 7,258) | 14,400 | **8.7 ms** | 5.2 ms | 0.6× |
-| Thin snake 60×60 (path 1,828) | 3,600 | **1.5 ms** | 1.4 ms | 0.9× |
+| Suite | Previous solver | This solver | Δ |
+|---|---|---|---|
+| Grand total (all suites) | 624–628 ms | **390–395 ms** | **−37%** |
+| Stress suite | 464 ms | **242 ms** | **−48%** |
+| Research suite | 160 ms | **151 ms** | **−6%** |
+| Serpentine 500×500 | 106 ms | **4.7 ms** | **−96%** |
+| Thin-neck→wide-chamber family | — | — | **−53…−69%** |
+| Kit dev examples | — | — | ≈ parity (+1–2%) |
 
-End-to-end wall time per test locally is ~28–38 ms, of which ~26 ms is
-the local Python 3.12 interpreter startup (the grader subtracts the
-null-entry control from its CPU timing, and the 0.75 s wall cap is far
-above these numbers).
+No category regressed meaningfully (pre-declared definition: median
+>5% **and** >0.25 ms); delegated categories pay only the residual
+gate cost (+0.6…+3.6%). Local numbers are not grader numbers; the
+official result decides.
 
-Correctness: 300/300 random fuzz mazes match the reference BFS
-(all sizes 2–120, wall densities 0–0.85, open/unreachable/corridor
-mixes), and all three kit examples (`ex1-brief`, `ex2-edges`,
-`p1-practice`) match their reference outputs exactly, in both file
-mode (`/input/<id>.in` → `/output/<id>.out`) and stdin/stdout mode.
-
-Dev-board context (9 Dec 2026): #1 12,100 µs, #2 12,500 µs,
-#3 15,700 µs trimmed-mean CPU over the dev phase. Local solve-only
-for the same dev cases is ~9.0 ms, in the same band — but local
-numbers are not grader numbers; the official result decides.
+Correctness: zero mismatches vs an independent deque-BFS oracle on
+443 suite mazes and 231 fresh fuzz mazes (new seed/shapes, all engine
+paths), and all three kit examples (`ex1-brief`, `ex2-edges`,
+`p1-practice`) match their reference outputs byte-exactly, in both
+file mode (`/input/<id>.in` → `/output/<id>.out`, stdin closed) and
+stdin/stdout mode; two runs are byte-identical (deterministic).
 
 ## Run it
 
